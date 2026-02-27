@@ -51,11 +51,26 @@ func (h *Handler) GetAsgarService(ctx *gin.Context) {
 		return
 	}
 
+	// =========== ФИКС ДЛЯ ИЗОБРАЖЕНИЙ ===========
+	// Если изображение есть, но не полный URL
+	if service.Img != "" && !strings.HasPrefix(service.Img, "http") {
+		// Вариант 1: Это просто имя файла (например "jeta1.jpg")
+		if !strings.Contains(service.Img, "/") {
+			service.Img = "http://localhost:9000/test/" + service.Img
+		}
+		// Вариант 2: Путь начинается с / (например "/test/jeta1.jpg" или "/uploads/jeta1.jpg")
+		if strings.HasPrefix(service.Img, "/") {
+			service.Img = "http://localhost:9000" + service.Img
+		}
+		// Если другой формат - оставляем как есть
+	}
+	// Если изображения нет - оставляем пустым, фронтенд подставит дефолтное
+	// =============================================
+
 	ctx.JSON(http.StatusOK, gin.H{
 		"service": service,
 	})
 }
-
 func (h *Handler) CreateAsgarService(ctx *gin.Context) {
 	var service ds.ASGARService
 	if err := ctx.BindJSON(&service); err != nil {

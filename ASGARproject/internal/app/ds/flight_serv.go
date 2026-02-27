@@ -7,7 +7,7 @@ import (
 
 type FlightServ struct {
 	ID         uint
-	Status     string    `gorm:"type:varchar(15);not null;default:'cart'"` // ← ДОБАВЛЯЕМ
+	Status     string    `gorm:"type:varchar(15);not null;default:'cart'"`
 	TotalPrice string    `gorm:"type:varchar(15)"`
 	DateCreate time.Time `gorm:"not null"`
 	DateUpdate time.Time
@@ -15,5 +15,5 @@ type FlightServ struct {
 	UserID     uint `gorm:"not null"`
 
 	User      Avius      `gorm:"foreignKey:UserID"`
-	Subjservs []Subjserv `gorm:"foreignKey:FlightServID"` // ← ДОБАВЛЯЕМ
+	Subjservs []Subjserv `gorm:"foreignKey:FlightServID"`
 }

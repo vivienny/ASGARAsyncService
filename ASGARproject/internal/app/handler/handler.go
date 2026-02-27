@@ -32,6 +32,7 @@ func NewHandler(r *repository.Repository, redisClient *redis.Client, jwtConfig c
 func (h *Handler) RegisterHandler(router *gin.Engine) {
 	// Public routes (no auth required)
 	public := router.Group("/api")
+	public.Use(h.CORSMiddleware())
 	{
 		public.POST("/auth/login", h.LoginUser)
 		public.POST("/auth/register", h.RegisterUser)
@@ -39,6 +40,14 @@ func (h *Handler) RegisterHandler(router *gin.Engine) {
 		public.GET("/services", h.GetAsgarServices)
 		public.GET("/services/:id", h.GetAsgarService)
 		public.GET("/uploads/:filename", h.ServeFile)
+	}
+
+	// ========== АСИНХРОННЫЕ РЕЗУЛЬТАТЫ (ПО МЕТОДИЧКЕ) ==========
+	// Только CORS, без AuthRequired! Проверка только по 8-байтовому ключу в хендлере
+	async := router.Group("/api")
+	async.Use(h.CORSMiddleware())
+	{
+		async.POST("/moderator/flight-servs/:id/results", h.SaveAsyncResults)
 	}
 
 	// User routes (require authentication)
@@ -54,9 +63,8 @@ func (h *Handler) RegisterHandler(router *gin.Engine) {
 		user.POST("/services/:id/add-to-miniplane", h.AddServiceToMiniplane)
 
 		// User's flight services
-		user.GET("/flight-servs", h.GetUserFlightServs) // Используем новый метод
+		user.GET("/flight-servs", h.GetUserFlightServs)
 		user.GET("/flight-servs/:id", h.GetFlightServ)
-
 		user.PUT("/flight-servs/:id", h.UpdateFlightServ)
 		user.PUT("/flight-servs/:id/submit", h.SubmitFlightServ)
 		user.DELETE("/flight-servs/:id", h.DeleteFlightServ)
@@ -65,13 +73,16 @@ func (h *Handler) RegisterHandler(router *gin.Engine) {
 		user.DELETE("/subjservs/:id", h.DeleteSubjserv)
 		user.PUT("/subjservs/:id", h.UpdateSubjserv)
 	}
+
 	// Moderator routes (require moderator role)
 	moderator := router.Group("/api")
 	moderator.Use(h.Auth.AuthRequired(), h.Auth.RoleRequired("moderator", "admin"))
 	{
 		// All flight services (moderator can see all)
-		moderator.GET("/moderator/flight-servs", h.GetAllFlightServs) // Используем метод для модераторов
+		moderator.GET("/moderator/flight-servs", h.GetAllFlightServs)
 		moderator.PUT("/moderator/flight-servs/:id/complete", h.CompleteFlightServ)
+
+		// Эндпоинт результатов УБРАН отсюда - теперь он выше в группе async
 
 		// Service management
 		moderator.POST("/services", h.CreateAsgarService)
@@ -144,26 +155,18 @@ func (h *Handler) errorResponse(ctx *gin.Context, statusCode int, err error) {
 
 // RegisterStatic регистрирует статические файлы и HTML шаблоны
 func (h *Handler) RegisterStatic(router *gin.Engine) {
-	// 1. Загружаем HTML шаблоны из папки templates
 	router.LoadHTMLGlob("templates/*.html")
-
-	// 2. Статика для ресурсов (ваши иконки, изображения)
 	router.Static("/resources", "./resources")
-	// Теперь доступны: /resources/img/cart-icon.png и т.д.
 
-	// 3. Маршруты для всех ваших HTML страниц
 	router.GET("/", func(c *gin.Context) {
 		c.HTML(http.StatusOK, "asgar_catalog.html", nil)
 	})
-
 	router.GET("/catalog", func(c *gin.Context) {
 		c.HTML(http.StatusOK, "asgar_catalog.html", nil)
 	})
-
 	router.GET("/miniplane", func(c *gin.Context) {
 		c.HTML(http.StatusOK, "miniplane.html", nil)
 	})
-
 	router.GET("/product", func(c *gin.Context) {
 		c.HTML(http.StatusOK, "selected_aviaproduct.html", nil)
 	})

@@ -6,7 +6,7 @@ import (
 	"log"
 
 	"github.com/joho/godotenv"
-	"golang.org/x/crypto/bcrypt" // ДОБАВИТЬ этот импорт
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -22,6 +22,14 @@ func main() {
 	if !db.Migrator().HasColumn(&ds.Avius{}, "role") {
 		db.Exec("ALTER TABLE avius ADD COLUMN role VARCHAR(20) DEFAULT 'user'")
 		log.Println("✅ Добавлено поле role в таблицу avius")
+	}
+
+	// ========== ДОБАВЛЯЕМ ПОЛЕ result В ТАБЛИЦУ subjservs ДЛЯ 8-Й ЛАБОРАТОРНОЙ ==========
+	if !db.Migrator().HasColumn(&ds.Subjserv{}, "result") {
+		db.Exec("ALTER TABLE subjservs ADD COLUMN result VARCHAR(255) DEFAULT ''")
+		log.Println("✅ Добавлено поле result в таблицу subjservs")
+	} else {
+		log.Println("ℹ️ Поле result уже существует в таблице subjservs")
 	}
 
 	// Update existing users
@@ -86,5 +94,5 @@ func main() {
 		}
 	}
 
-	log.Println("🎉 Миграция ролей и тестовых пользователей завершена успешно!")
+	log.Println("🎉 Миграция ролей, поля result и тестовых пользователей завершена успешно!")
 }

@@ -128,3 +128,43 @@ func (r *Repository) ClearCart(flightServID uint) error {
 	logrus.Printf("💰 Корзина очищена, сумма обнулена")
 	return nil
 }
+
+// ================ НОВЫЕ МЕТОДЫ ДЛЯ 8-Й ЛАБОРАТОРНОЙ ================
+
+// UpdateSubjservResult обновляет результат выполнения для подуслуги
+// Добавляется для 8-й лабораторной (асинхронный сервис)
+func (r *Repository) UpdateSubjservResult(subjservID uint, result string) error {
+	logrus.Printf("🔄 Updating Subjserv %d result: %s", subjservID, result)
+
+	// Выполняем UPDATE в БД
+	err := r.db.Model(&ds.Subjserv{}).
+		Where("id = ?", subjservID).
+		Update("result", result).Error
+
+	if err != nil {
+		logrus.Printf("❌ Failed to update Subjserv %d result: %v", subjservID, err)
+		return err
+	}
+
+	logrus.Printf("✅ Subjserv %d result updated successfully", subjservID)
+	return nil
+}
+
+// GetCompletedSubjservsCount возвращает количество подуслуг с непустым результатом
+// Добавляется для 8-й лабораторной (отображение прогресса)
+func (r *Repository) GetCompletedSubjservsCount(flightServID uint) (int64, error) {
+	var count int64
+
+	// Считаем записи, где result не пустой и не NULL
+	err := r.db.Model(&ds.Subjserv{}).
+		Where("flight_serv_id = ? AND result != '' AND result IS NOT NULL", flightServID).
+		Count(&count).Error
+
+	if err != nil {
+		logrus.Printf("❌ Failed to count completed subjservs for flight %d: %v", flightServID, err)
+		return 0, err
+	}
+
+	logrus.Printf("📊 Flight %d has %d completed subjservs", flightServID, count)
+	return count, nil
+}

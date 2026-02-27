@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -10,6 +12,7 @@ import (
 	"decode/internal/app/ds"
 
 	"github.com/gin-gonic/gin"
+	"github.com/sirupsen/logrus" // ДОБАВИЛИ ИМПОРТ
 )
 
 // ================ ДОМЕН: ЗАЯВКИ (8 методов) ================
@@ -109,9 +112,10 @@ func (h *Handler) GetUserFlightServs(ctx *gin.Context) {
 	})
 }
 
+// ================ ОБНОВЛЁННЫЙ МЕТОД ДЛЯ 8-Й ЛАБОРАТОРНОЙ ================
 // GetAllFlightServs godoc
 // @Summary Получить все заявки (для модератора)
-// @Description Возвращает список всех заявок в системе (только для модераторов)
+// @Description Возвращает список всех заявок с количеством выполненных подуслуг
 // @Tags flight-servs
 // @Accept json
 // @Produce json
@@ -125,58 +129,66 @@ func (h *Handler) GetUserFlightServs(ctx *gin.Context) {
 // @Failure 500 {object} map[string]interface{}
 // @Router /moderator/flight-servs [get]
 func (h *Handler) GetAllFlightServs(ctx *gin.Context) {
+	// Получаем параметры фильтрации из запроса
 	statusFilter := ctx.Query("status")
 	dateFrom := ctx.Query("date_from")
 	dateTo := ctx.Query("date_to")
 
-	requests, err := h.Repository.GetAllRequests()
+	logrus.Printf("📋 Moderator getting all flight servs: status=%s, from=%s, to=%s",
+		statusFilter, dateFrom, dateTo)
+
+	// Используем новый метод репозитория с фильтрацией
+	requests, err := h.Repository.GetFlightServsForModerator(statusFilter, dateFrom, dateTo)
 	if err != nil {
+		logrus.Printf("❌ Failed to get flight servs: %v", err)
 		h.errorResponse(ctx, http.StatusInternalServerError, err)
 		return
 	}
 
-	var filteredRequests []ds.FlightServ
+	// Формируем ответ с дополнительной информацией о прогрессе
+	var response []gin.H
 	for _, req := range requests {
-		// Модератор видит ВСЕ заявки, включая "удален" и "черновик"
-		if statusFilter != "" && statusFilter != "все" && req.Status != statusFilter {
-			continue
+		// Получаем количество выполненных подуслуг (где Result не пустой)
+		completedCount, _ := h.Repository.GetCompletedSubjservsCount(req.ID)
+
+		// Общее количество подуслуг в заявке
+		totalCount := int64(len(req.Subjservs))
+
+		// Считаем процент выполнения
+		progressPercent := 0
+		if totalCount > 0 {
+			progressPercent = int(completedCount * 100 / totalCount)
 		}
 
-		if dateFrom != "" {
-			if date, err := time.Parse("2006-01-02", dateFrom); err == nil {
-				if req.DateCreate.Before(date) {
-					continue
-				}
-			}
-		}
-		if dateTo != "" {
-			if date, err := time.Parse("2006-01-02", dateTo); err == nil {
-				if req.DateCreate.After(date) {
-					continue
-				}
-			}
+		// Определяем статус для отображения
+		displayStatus := req.Status
+		if req.Status == "processing" {
+			displayStatus = "в обработке"
 		}
 
-		filteredRequests = append(filteredRequests, req)
+		response = append(response, gin.H{
+			"id":               req.ID,
+			"status":           req.Status,
+			"display_status":   displayStatus,
+			"total_price":      req.TotalPrice,
+			"date_create":      req.DateCreate,
+			"date_update":      req.DateUpdate,
+			"date_finish":      req.DateFinish,
+			"user_login":       req.User.Login,
+			"user_id":          req.UserID,
+			"subtasks_total":   totalCount,
+			"subtasks_done":    completedCount,
+			"progress":         fmt.Sprintf("%d/%d", completedCount, totalCount),
+			"progress_percent": progressPercent,
+			"has_results":      completedCount > 0,
+		})
 	}
 
-	for i := range filteredRequests {
-		requestWithItems, err := h.Repository.GetRequestWithItems(filteredRequests[i].ID)
-		if err == nil {
-			count := 0
-			for _, item := range requestWithItems.Subjservs {
-				if strings.TrimSpace(item.Price) != "" && item.Price != "0" {
-					count++
-				}
-			}
-			filteredRequests[i].TotalPrice = fmt.Sprintf("%s (items: %d)",
-				filteredRequests[i].TotalPrice, count)
-		}
-	}
+	logrus.Printf("✅ Returning %d flight servs for moderator", len(response))
 
 	ctx.JSON(http.StatusOK, gin.H{
-		"requests": filteredRequests,
-		"count":    len(filteredRequests),
+		"requests": response,
+		"count":    len(response),
 		"filters": gin.H{
 			"status":    statusFilter,
 			"date_from": dateFrom,
@@ -225,6 +237,7 @@ func (h *Handler) GetFlightServ(ctx *gin.Context) {
 			"service":  item.Service,
 			"quantity": item.Quantity,
 			"price":    item.Price,
+			"result":   item.Result, // ДОБАВИЛИ поле result для отображения в деталях
 			"image_url": func() string {
 				if item.Service.Img != "" {
 					return "/uploads/" + item.Service.Img
@@ -351,14 +364,13 @@ func (h *Handler) SubmitFlightServ(ctx *gin.Context) {
 }
 
 // CompleteFlightServ godoc
-// @Summary Завершить заявку (для модератора)
-// @Description Завершает обработку заявки (только для модераторов)
+// @Summary Завершить заявку (запускает асинхронную обработку)
+// @Description Запускает асинхронный Python-сервис для обработки подуслуг
 // @Tags flight-servs
 // @Accept json
 // @Produce json
 // @Security BearerAuth
 // @Param id path int true "ID заявки"
-// @Param action query string false "Действие: complete (по умолчанию) или reject"
 // @Success 200 {object} map[string]interface{}
 // @Failure 400 {object} map[string]interface{}
 // @Failure 401 {object} map[string]interface{}
@@ -367,6 +379,7 @@ func (h *Handler) SubmitFlightServ(ctx *gin.Context) {
 // @Failure 500 {object} map[string]interface{}
 // @Router /moderator/flight-servs/{id}/complete [put]
 func (h *Handler) CompleteFlightServ(ctx *gin.Context) {
+	// 1. ПОЛУЧАЕМ ID ИЗ URL
 	idStr := ctx.Param("id")
 	id, err := strconv.Atoi(idStr)
 	if err != nil {
@@ -374,60 +387,130 @@ func (h *Handler) CompleteFlightServ(ctx *gin.Context) {
 		return
 	}
 
-	action := ctx.Query("action")
-	if action == "" {
-		action = "complete"
-	}
-
-	request, err := h.Repository.GetRequestWithItems(uint(id))
+	// 2. ПОЛУЧАЕМ ЗАЯВКУ СО ВСЕМИ ДЕТАЛЯМИ (используем новый метод!)
+	flightServ, err := h.Repository.GetFlightServWithDetails(uint(id))
 	if err != nil {
+		logrus.Printf("❌ Failed to get flight serv %d: %v", id, err)
+		h.errorResponse(ctx, http.StatusInternalServerError, err)
+		return
+	}
+	if flightServ == nil {
 		h.errorResponse(ctx, http.StatusNotFound, fmt.Errorf("request not found"))
 		return
 	}
 
-	if request.Status != "формирование" {
+	// 3. ПРОВЕРЯЕМ СТАТУС - только "формирование" можно отправлять в обработку
+	if flightServ.Status != "формирование" {
 		h.errorResponse(ctx, http.StatusBadRequest,
-			fmt.Errorf("only requests in 'формирование' can be completed"))
+			fmt.Errorf("only requests in 'формирование' can be processed, current status: %s", flightServ.Status))
 		return
 	}
 
-	var totalCost float64
-	var deliveryCost float64 = 500
+	// 4. ПРОВЕРЯЕМ, ЕСТЬ ЛИ ПОДУСЛУГИ ДЛЯ ОБРАБОТКИ
+	if len(flightServ.Subjservs) == 0 {
+		// Если подуслуг нет, сразу завершаем
+		if err := h.Repository.UpdateFlightServStatus(uint(id), "завершено"); err != nil {
+			h.errorResponse(ctx, http.StatusInternalServerError, err)
+			return
+		}
 
-	for _, item := range request.Subjservs {
-		cleanPrice := strings.ReplaceAll(item.Price, " ", "")
-		price, _ := strconv.ParseFloat(cleanPrice, 64)
-		totalCost += price * float64(item.Quantity)
+		logrus.Printf("✅ Flight %d completed (no subtasks)", id)
+		ctx.JSON(http.StatusOK, gin.H{
+			"message":        "Request completed (no subtasks)",
+			"flight_id":      id,
+			"status":         "завершено",
+			"subtasks_total": 0,
+		})
+		return
 	}
 
-	finalCost := totalCost + deliveryCost
-	newStatus := "завершено"
-	if action == "reject" {
-		newStatus = "отклонено"
-	}
-
-	updates := map[string]interface{}{
-		"status":      newStatus,
-		"date_finish": time.Now(),
-		"date_update": time.Now(),
-		"total_price": fmt.Sprintf("%.2f", finalCost),
-	}
-
-	if err := h.Repository.UpdateRequest(uint(id), updates); err != nil {
+	// 5. МЕНЯЕМ СТАТУС НА "processing" (в обработке)
+	if err := h.Repository.UpdateFlightServStatus(uint(id), "processing"); err != nil {
+		logrus.Printf("❌ Failed to update flight %d status: %v", id, err)
 		h.errorResponse(ctx, http.StatusInternalServerError, err)
 		return
 	}
+	logrus.Printf("🔄 Flight %d status changed to: processing", id)
 
+	// 6. ЗАПУСКАЕМ АСИНХРОННЫЙ СЕРВИС В ГОРУТИНЕ (НЕ БЛОКИРУЕМ ОТВЕТ!)
+	go h.callAsyncService(flightServ)
+
+	// 7. СРАЗУ ОТВЕЧАЕМ КЛИЕНТУ (НЕ ЖДЁМ ОБРАБОТКИ)
 	ctx.JSON(http.StatusOK, gin.H{
-		"message": fmt.Sprintf("Request %s", newStatus),
-		"calculation": gin.H{
-			"services_cost":  totalCost,
-			"delivery_cost":  deliveryCost,
-			"final_cost":     finalCost,
-			"services_count": len(request.Subjservs),
-			"action":         action,
-		},
+		"message":        "Async processing started",
+		"flight_id":      id,
+		"status":         "processing",
+		"subtasks_total": len(flightServ.Subjservs),
 	})
+}
+
+// callAsyncService вызывает Python-сервис (вспомогательный метод)
+func (h *Handler) callAsyncService(flightServ *ds.FlightServ) {
+	logrus.Printf("🚀 Starting async processing for flight %d with %d subtasks",
+		flightServ.ID, len(flightServ.Subjservs))
+
+	// Формируем данные для отправки в Python-сервис
+	type ServiceData struct {
+		ID       uint   `json:"id"`
+		Name     string `json:"name"`
+		Quantity int    `json:"quantity"`
+		Price    string `json:"price"`
+	}
+
+	data := struct {
+		FlightID uint          `json:"flight_id"`
+		Services []ServiceData `json:"services"`
+	}{
+		FlightID: flightServ.ID,
+		Services: make([]ServiceData, 0, len(flightServ.Subjservs)),
+	}
+
+	// Заполняем данные о всех подуслугах
+	for _, subj := range flightServ.Subjservs {
+		data.Services = append(data.Services, ServiceData{
+			ID:       subj.ID,
+			Name:     subj.Service.Name,
+			Quantity: subj.Quantity,
+			Price:    subj.Price,
+		})
+		logrus.Printf("  - Subjserv %d: %s x%d", subj.ID, subj.Service.Name, subj.Quantity)
+	}
+
+	// Отправляем в Python-сервис (асинхронно)
+	// TODO: Раскомментировать, когда Python-сервис будет готов
+
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		logrus.Errorf("❌ Failed to marshal data for flight %d: %v", flightServ.ID, err)
+		return
+	}
+
+	// URL Python-сервиса (по умолчанию localhost:8000)
+	pythonServiceURL := fmt.Sprintf("http://localhost:8000/api/process/%d", flightServ.ID)
+
+	// Создаем HTTP-клиент с таймаутом
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+	}
+
+	// Отправляем POST-запрос
+	resp, err := client.Post(pythonServiceURL, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil {
+		logrus.Errorf("❌ Failed to call Python service for flight %d: %v", flightServ.ID, err)
+		return
+	}
+	defer resp.Body.Close()
+
+	logrus.Printf("📤 Python service responded with status: %d", resp.StatusCode)
+
+	if resp.StatusCode == http.StatusOK {
+		logrus.Printf("✅ Async processing started successfully for flight %d", flightServ.ID)
+	} else {
+		logrus.Printf("⚠️ Python service returned non-200 status: %d", resp.StatusCode)
+	}
+
+	// ВРЕМЕННО: логируем, что отправили бы
+	logrus.Printf("📤 Would send to Python service: %+v", data)
 }
 
 // DeleteFlightServ godoc
